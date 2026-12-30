@@ -18,6 +18,7 @@ export interface Track {
   playing: boolean;
   startTime: number;
   offset: number;
+  selection: { start: number; end: number } | null; // seconds on the full track timeline
   source: AudioBufferSourceNode | null;
   groupId: number | null;
   el: HTMLElement | null;

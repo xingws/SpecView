@@ -59,6 +59,10 @@ function channelGains(t: Track): number[] | null {
 export function playSource(t: Track, from: number): void {
   if (!t.buffer) return;
   if (t.playing) stopSource(t);
+  const start = t.selection?.start ?? 0;
+  const end = t.selection?.end ?? t.duration;
+  from = Math.max(start, from);
+  if (from >= end) { t.offset = end; return; }
   t.offset = from;
   t.startTime = audioCtx.currentTime;
   const src = audioCtx.createBufferSource();
@@ -84,14 +88,15 @@ export function playSource(t: Track, from: number): void {
     src.connect(gainNode);
   }
 
-  src.start(0, from);
+  // Let the audio thread enforce the boundary, even when the UI is busy.
+  src.start(0, from, end - from);
   t.source = src;
   t.playing = true;
   src.onended = () => {
     // Only clear state if this source is still the active one
     // (prevents stale onended from a previous source clearing the new source's state)
     if (t.source === src) {
-      t.offset = t.duration;
+      t.offset = end;
       t.playing = false;
       t.source = null;
     }
@@ -107,7 +112,7 @@ export function playSource(t: Track, from: number): void {
 
 export function stopSource(t: Track): void {
   if (!t.playing) return;
-  t.offset = Math.min(t.offset + audioCtx.currentTime - t.startTime, t.duration);
+  t.offset = getPos(t);
   try { t.source!.stop(); } catch { /* ignore */ }
   if (t.source) {
     const route = activeRoutes.get(t.source);
@@ -126,14 +131,13 @@ export function stopSource(t: Track): void {
 export function applyChannelListen(t: Track): void {
   if (!t.buffer || t.buffer.numberOfChannels <= 1) return;
   if (t.playing) {
-    const pos = Math.min(t.offset + audioCtx.currentTime - t.startTime, t.duration);
-    playSource(t, pos);
+    playSource(t, getPos(t));
   }
 }
 
 export function getPos(t: Track): number {
   if (!audioCtx) return t.offset;
-  return t.playing ? Math.min(t.offset + audioCtx.currentTime - t.startTime, t.duration) : t.offset;
+  return t.playing ? Math.min(t.offset + audioCtx.currentTime - t.startTime, t.selection?.end ?? t.duration) : t.offset;
 }
 
 export function resumeAudio(): void {

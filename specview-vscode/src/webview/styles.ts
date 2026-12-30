@@ -278,8 +278,22 @@ body {
   font-family: var(--vscode-editor-font-family, 'Consolas', monospace);
   white-space: nowrap; transform: translateX(-50%);
 }
+@media (max-width: 1450px) {
+  .toolbar { gap: 4px; padding-inline: 8px; }
+  .toolbar .sep { margin-inline: 1px; }
+  .toolbar .btn { padding-inline: 8px; }
+}
+#selection-hint { color: var(--text-dim); font-size: 11px; }
+#btn-selection { border-color: var(--accent); font-variant-numeric: tabular-nums; }
+#btn-selection[hidden] { display: none; }
+.spec-wrapper, .waveform-wrapper { touch-action: pan-y; }
+.has-selection .spec-wrapper::after, .has-selection .waveform-wrapper::after {
+  content: ''; position: absolute; inset-block: 0; pointer-events: none;
+  left: var(--selection-left); width: var(--selection-width); box-sizing: border-box;
+  background: rgba(34,211,238,0.22); border-inline: 1px solid #67e8f9;
+}
 .zoom-selection {
-  position: absolute; top: 0; background: rgba(59,130,246,0.25);
+  position: absolute; top: 0; height: 100%; background: rgba(59,130,246,0.25);
   border: 1px solid rgba(59,130,246,0.6); pointer-events: none; z-index: 15;
 }
 

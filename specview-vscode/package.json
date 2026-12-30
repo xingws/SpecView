@@ -2,7 +2,7 @@
   "name": "specview",
   "displayName": "SpecView - Audio Spectrogram Viewer",
   "description": "Audio spectrogram viewer for audio analysis: play & compare audio files (WAV/MP3/FLAC/OGG), auto A/B diff grouping, and ML-powered audio classification",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "publisher": "sunxingwei",
   "license": "Apache-2.0",
   "icon": "media/icon.png",

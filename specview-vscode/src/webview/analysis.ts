@@ -101,20 +101,36 @@ const ANALYSIS_COLORS = [
   '#f39c12', '#9b59b6', '#3498db', '#e84393', '#00b894',
 ];
 
-let cedSession: any = null;
-let cedLoading = false;
-let cedLoadCallbacks: ((s: any) => void)[] = [];
+let cedSessionPromise: Promise<any> | null = null;
 let cedProgressEl: HTMLElement | null = null;
 
-// Configure ONNX Runtime WASM paths
-(function configureOrt() {
-  if (typeof (window as any).ort !== 'undefined') {
-    const ort = (window as any).ort;
-    const wasmBase = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0/dist/';
-    ort.env.wasm.wasmPaths = wasmBase;
-    ort.env.wasm.numThreads = 1;
+// Keep startup local. Only an explicit analysis request needs the CDN.
+const ORT_BASE = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0/dist/';
+async function ensureOrt(): Promise<void> {
+  if (!(window as any).ort) {
+    if (navigator.onLine === false) throw new Error('Audio analysis requires a network connection.');
+    await new Promise<void>((resolve, reject) => {
+      const script = document.createElement('script');
+      const fail = () => {
+        clearTimeout(timer);
+        script.remove();
+        reject(new Error('Could not load ONNX Runtime. Check your connection and retry.'));
+      };
+      const timer = setTimeout(fail, 10000);
+      script.src = ORT_BASE + 'ort.min.js';
+      script.onerror = fail;
+      script.onload = () => {
+        clearTimeout(timer);
+        if ((window as any).ort) resolve();
+        else fail();
+      };
+      document.head.appendChild(script);
+    });
   }
-})();
+  const ort = (window as any).ort;
+  ort.env.wasm.wasmPaths = ORT_BASE;
+  ort.env.wasm.numThreads = 1;
+}
 
 /**
  * Request model URL from extension host.
@@ -145,45 +161,41 @@ function requestModelFromHost(): Promise<string> {
   });
 }
 
-async function loadCedModel(): Promise<any> {
-  const ort = (window as any).ort;
-  if (!ort) throw new Error('ONNX Runtime not loaded. Check network connection for CDN access.');
-  if (cedSession) return cedSession;
-  if (cedLoading) {
-    return new Promise(resolve => cedLoadCallbacks.push(resolve));
-  }
-  cedLoading = true;
-  try {
-    // Get model URL from extension host (cached on disk)
-    const modelUrl = await requestModelFromHost();
-
-    if (cedProgressEl) {
-      cedProgressEl.innerHTML = '<div class="spinner" style="display:inline-block;vertical-align:middle;margin-right:6px"></div>Loading model into ONNX Runtime...';
-    }
-    await new Promise(r => setTimeout(r, 0));
-
-    // Fetch model data from local webview URI, then create session from ArrayBuffer
-    const resp = await fetch(modelUrl);
-    if (!resp.ok) throw new Error('Failed to fetch cached model: HTTP ' + resp.status);
-    const modelData = await resp.arrayBuffer();
-
-    if (cedProgressEl) {
-      cedProgressEl.innerHTML = '<div class="spinner" style="display:inline-block;vertical-align:middle;margin-right:6px"></div>Initializing WASM runtime...';
-    }
-    await new Promise(r => setTimeout(r, 0));
-
-    cedSession = await ort.InferenceSession.create(modelData, {
-      executionProviders: ['wasm'],
+// Share both success and failure across concurrent requests. Allow retry on failure.
+function loadCedModel(): Promise<any> {
+  if (!cedSessionPromise) {
+    cedSessionPromise = createCedSession().catch(err => {
+      cedSessionPromise = null;
+      throw err;
     });
-    cedLoading = false;
-    for (const cb of cedLoadCallbacks) cb(cedSession);
-    cedLoadCallbacks = [];
-    return cedSession;
-  } catch (e) {
-    cedLoading = false;
-    cedLoadCallbacks = [];
-    throw e;
   }
+  return cedSessionPromise;
+}
+
+async function createCedSession(): Promise<any> {
+  await ensureOrt();
+  const ort = (window as any).ort;
+  // Get model URL from extension host (cached on disk)
+  const modelUrl = await requestModelFromHost();
+
+  if (cedProgressEl) {
+    cedProgressEl.innerHTML = '<div class="spinner" style="display:inline-block;vertical-align:middle;margin-right:6px"></div>Loading model into ONNX Runtime...';
+  }
+  await new Promise(r => setTimeout(r, 0));
+
+  // Fetch model data from local webview URI, then create session from ArrayBuffer
+  const resp = await fetch(modelUrl);
+  if (!resp.ok) throw new Error('Failed to fetch cached model: HTTP ' + resp.status);
+  const modelData = await resp.arrayBuffer();
+
+  if (cedProgressEl) {
+    cedProgressEl.innerHTML = '<div class="spinner" style="display:inline-block;vertical-align:middle;margin-right:6px"></div>Initializing WASM runtime...';
+  }
+  await new Promise(r => setTimeout(r, 0));
+
+  return ort.InferenceSession.create(modelData, {
+    executionProviders: ['wasm'],
+  });
 }
 
 async function resampleTo16k(buffer: AudioBuffer): Promise<Float32Array> {
@@ -300,7 +312,7 @@ export function renderAnalysisStrip(track: Track): void {
   }
 }
 
-export async function runAnalysis(track: Track): Promise<void> {
+export async function runAnalysis(track: Track): Promise<void | 'model-unavailable'> {
   if (track.analysisResults) return;
   if (!track.buffer) return;
   const btn = track.analyzeBtn;
@@ -318,10 +330,11 @@ export async function runAnalysis(track: Track): Promise<void> {
     session = await loadCedModel();
     cedProgressEl = null;
   } catch (e) {
+    cedProgressEl = null;
     strip.innerHTML = '<div class="analysis-progress" style="color:#e74c3c">Failed to load model: ' + esc(String((e as Error).message || e)) + '</div>';
     btn.textContent = 'Analyze';
     btn.disabled = false;
-    return;
+    return 'model-unavailable';
   }
 
   btn.textContent = 'Analyzing...';
@@ -386,17 +399,12 @@ export async function runAnalysis(track: Track): Promise<void> {
 export async function runAnalysisAll(allTracks: Track[]): Promise<void> {
   for (const t of allTracks) {
     if (!t.analysisResults && t.loaded) {
-      await runAnalysis(t);
+      // One failed model load affects the entire batch. Retry on the next user action.
+      if (await runAnalysis(t) === 'model-unavailable') break;
     }
   }
 }
 
-/** Analyze all loaded tracks in a specific group sequentially */
-export async function runAnalysisGroup(allTracks: Track[], groupId: number): Promise<void> {
-  const groupTracks = allTracks.filter(t => t.groupId === groupId);
-  for (const t of groupTracks) {
-    if (!t.analysisResults && t.loaded) {
-      await runAnalysis(t);
-    }
-  }
+export function runAnalysisGroup(allTracks: Track[], groupId: number): Promise<void> {
+  return runAnalysisAll(allTracks.filter(t => t.groupId === groupId));
 }

@@ -5,6 +5,7 @@ import { decodeMetaPathSegment, displayMetaPath, joinMetaPath, metaPathSegments 
 import { playSource, stopSource, getPos, resumeAudio, decodeToAudioBuffer, applyChannelListen } from './audio';
 import { runAnalysis, runAnalysisGroup, renderAnalysisStrip } from './analysis';
 import { fmt, fmtShort, esc } from './util';
+import { bindTimeGesture, drawSelection, setSelection } from './selection';
 
 const MIN_VIEW_SPAN = 0.05; // minimum visible span in seconds
 const ZOOM_FACTOR = 1.25;
@@ -29,6 +30,8 @@ let btnZoomIn: HTMLButtonElement;
 let btnZoomOut: HTMLButtonElement;
 let btnZoomFit: HTMLButtonElement;
 let timeDisp: HTMLElement;
+let selectionHint: HTMLElement;
+let selectionButton: HTMLButtonElement;
 let playIcon: HTMLElement;
 let playLabel: HTMLElement;
 
@@ -1058,6 +1061,14 @@ async function loadTrack(t: Track): Promise<void> {
         });
       }
     }
+    // A sibling may have been selected before this lazy lane finished decoding.
+    if (t.selection) {
+      setSelection(t, t.selection);
+      t.offset = t.selection?.start ?? 0;
+      updatePlayheads();
+      if (t === getActive()) updateSelectionDisplay();
+    }
+    if (t === getActive()) updateTimeDisplay();
     // Trigger render
     if (t._pendingRender) {
       t._pendingRender();
@@ -1113,7 +1124,7 @@ function mkTrack(name: string, buffer: AudioBuffer | null, nativeSR: number, fil
   return {
     id, name, buffer: buffer as AudioBuffer, loaded, duration: dur, nyquist: ny, sr: displaySR, nativeSR: displaySR, renderSR: loaded ? buffer!.sampleRate : 0,
     canvas: null, wrapper: null, ph: null, laneLabel: null, analysisStrip: null, analyzeBtn: null, rulerEl: null,
-    playing: false, startTime: 0, offset: 0, source: null,
+    playing: false, startTime: 0, offset: 0, source: null, selection: null,
     groupId: null, el: null, meta: null, metaPanel: null, analysisResults: null, analysisCollapsed: false, filePath, lazyUri,
     viewStart: 0, viewEnd: dur,
     specData: null, specFrames: 0, specHop: 0, specH: 0, specMaxBin: 0, specGlobalPeak: -Infinity,
@@ -1457,17 +1468,6 @@ function attachLaneInteractions(
   if (!canvas) return;
   const rectCanvas = (): DOMRect => canvas!.getBoundingClientRect();
 
-  const seekHandler = (e: MouseEvent) => {
-    if ((wrapper as any)._wasDrag) { (wrapper as any)._wasDrag = false; return; }
-    const rect = rectCanvas();
-    const cx = e.clientX - rect.left;
-    const ratio = Math.max(0, Math.min(1, cx / rect.width));
-    const time = track.viewStart + ratio * (track.viewEnd - track.viewStart);
-    selectAndSeek(track, time);
-  };
-  wrapper.addEventListener('click', seekHandler);
-  waveWrapper.addEventListener('click', seekHandler);
-
   const wheelHandler = (e: WheelEvent) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
@@ -1486,63 +1486,16 @@ function attachLaneInteractions(
   wrapper.addEventListener('wheel', wheelHandler, { passive: false });
   waveWrapper.addEventListener('wheel', wheelHandler, { passive: false });
 
-  // Shift+drag = selection zoom
-  let dragStartX: number | null = null;
-  let selBox: HTMLElement | null = null;
-
-  const onMouseMove = (e: MouseEvent) => {
-    if (dragStartX === null || !selBox || !canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const left = Math.max(0, Math.min(dragStartX, e.clientX) - rect.left);
-    const right = Math.min(rect.width, Math.max(dragStartX, e.clientX) - rect.left);
-    selBox.style.left = left + 'px';
-    selBox.style.width = (right - left) + 'px';
-  };
-
-  const onMouseUp = (e: MouseEvent) => {
-    document.removeEventListener('mousemove', onMouseMove);
-    document.removeEventListener('mouseup', onMouseUp);
-
-    if (dragStartX === null) return;
-    const rect = canvas!.getBoundingClientRect();
-    const x1 = Math.max(0, (Math.min(dragStartX, e.clientX) - rect.left) / rect.width);
-    const x2 = Math.min(1, (Math.max(dragStartX, e.clientX) - rect.left) / rect.width);
-    if (selBox) selBox.remove();
-    selBox = null;
-    dragStartX = null;
-
-    if (x2 - x1 < 0.01) return; // too small
-    (wrapper as any)._wasDrag = true; // prevent click-to-seek
-
-    const span = track.viewEnd - track.viewStart;
-    const newStart = track.viewStart + x1 * span;
-    const newEnd = track.viewStart + x2 * span;
-    setTrackView(track, newStart, newEnd);
-    syncGroupZoom(track);
-    redrawTrack(track);
-    updateRuler(track);
-    if (track.groupId != null) {
-      const sibs = getSiblings(track);
-      for (const s of sibs) {
-        if (s.id !== track.id) { redrawTrack(s); updateRuler(s); }
-      }
-    }
-    updatePlayheads();
-  };
-
-  wrapper.addEventListener('mousedown', e => {
-    if (e.shiftKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      dragStartX = e.clientX;
-      selBox = document.createElement('div');
-      selBox.className = 'zoom-selection';
-      selBox.style.height = '100%';
-      wrapper.appendChild(selBox);
-      document.addEventListener('mousemove', onMouseMove);
-      document.addEventListener('mouseup', onMouseUp);
-    }
-  });
+  for (const lane of [wrapper, waveWrapper]) {
+    bindTimeGesture(lane, track,
+      time => selectAndSeek(track, time),
+      range => selectAndSeek(track, range.start, range),
+      range => {
+        setTrackView(track, range.start, range.end);
+        syncGroupZoom(track);
+        scheduleTrackRedraw(track);
+      });
+  }
 }
 
 /** Create the width-sync + deferred render callback shared by single & multi. */
@@ -1612,6 +1565,7 @@ function populateRuler(el: HTMLElement, viewStart: number, viewEnd: number): voi
 }
 
 function updateRuler(track: Track): void {
+  if (track.selection) drawSelection(track);
   if (!track.rulerEl) return;
   populateRuler(track.rulerEl, track.viewStart, track.viewEnd);
 }
@@ -1810,23 +1764,38 @@ export function isWaveformVisible(): boolean {
 
 // ========== PLAYBACK + SEEK ==========
 
-function selectAndSeek(track: Track, time: number): void {
-  if (!track.buffer) { setActive(track.id); return; }
-  const was = track.playing;
+function selectAndSeek(track: Track, time: number, range: Track['selection'] = null): void {
+  const play = range !== null || track.playing;
   stopAllSources();
+  for (const sibling of getSiblings(track)) {
+    setSelection(sibling, range);
+    sibling.offset = Math.max(0, Math.min(time, sibling.duration));
+  }
   setActive(track.id);
-  time = Math.max(0, Math.min(time, track.duration));
-  const sibs = getSiblings(track);
-  for (const s of sibs) s.offset = Math.max(0, Math.min(time, s.duration));
+  if (play) {
+    resumeAudio();
+    playSource(track, track.offset);
+    startAnim();
+  } else {
+    updatePlayheads();
+  }
+}
+
+export function clearSelection(): void {
+  const track = getActive();
+  if (!track?.selection) return;
+  stopAllSources();
+  for (const sibling of getSiblings(track)) setSelection(sibling, null);
   updatePlayheads();
+  updateSelectionDisplay();
   updateTimeDisplay();
-  if (was) { playSource(track, track.offset); startAnim(); }
 }
 
 function setActive(id: number): void {
   activeTrackId = id;
   highlightActive();
   updateLaneHighlights();
+  updateSelectionDisplay();
   updateTimeDisplay();
   refreshMetaWindow(); // group JSON follows the active lane
 }
@@ -1895,6 +1864,16 @@ export function updateTimeDisplay(): void {
   timeDisp.textContent = t ? fmt(getPos(t)) + ' / ' + fmt(t.duration) : '0:00.000 / 0:00.000';
 }
 
+// Called on selection/track changes, outside the playback animation loop.
+function updateSelectionDisplay(): void {
+  const t = getActive();
+  const range = t?.selection;
+  const label = range ? 'Selection ' + fmt(range.start) + ' – ' + fmt(range.end) + ' ×' : '';
+  if (selectionButton.textContent !== label) selectionButton.textContent = label;
+  selectionButton.hidden = !range;
+  selectionHint.hidden = !t || !!range;
+}
+
 export function updatePlayBtn(p: boolean): void {
   playIcon.innerHTML = p ? '&#10074;&#10074;' : '&#9654;';
   playLabel.textContent = p ? 'Pause' : 'Play';
@@ -1908,7 +1887,7 @@ export function stopAllSources(): void {
 
 export function stopAll(): void {
   stopAllSources();
-  tracks.forEach(t => { t.offset = 0; });
+  tracks.forEach(t => { t.offset = t.selection?.start ?? 0; });
   updatePlayheads();
   updateTimeDisplay();
   updatePlayBtn(false);
@@ -1929,13 +1908,17 @@ export async function playActive(): Promise<void> {
   if (!t) return;
   if (!t.buffer) {
     await loadTrack(t);
-    if (!t.buffer) return;
+    if (!t.buffer || t !== getActive()) return;
     updateCardInfo(t);
     refreshUI();
   }
   resumeAudio();
   stopAllSources();
-  if (t.offset >= t.duration - 0.01) t.offset = 0;
+  if (t.selection) {
+    if (t.offset >= t.selection.end) t.offset = t.selection.start;
+  } else if (t.offset >= t.duration - 0.01) {
+    t.offset = 0;
+  }
   playSource(t, t.offset);
   startAnim();
 }
@@ -1969,12 +1952,16 @@ export async function switchLane(): Promise<void> {
   // Auto-load lazy track before switching
   if (!nextTrack.buffer) {
     await loadTrack(nextTrack);
-    if (!nextTrack.buffer) return;
+    if (!nextTrack.buffer || t !== getActive() || !isTrackAlive(nextTrack)) return;
     updateCardInfo(nextTrack);
   }
 
-  const pos = getPos(t);
-  if (t.playing) stopSource(t);
+  if (t.selection && !nextTrack.selection) return; // no overlap with this lane
+  let pos = getPos(t);
+  if (nextTrack.selection && (pos >= nextTrack.selection.end || pos === t.selection?.end)) {
+    pos = nextTrack.selection.start;
+  }
+  stopAllSources();
 
   const sibs = getSiblings(nextTrack);
   for (const s of sibs) s.offset = Math.max(0, Math.min(pos, s.duration));
@@ -1988,7 +1975,7 @@ export async function switchLane(): Promise<void> {
 export function seek(time: number): void {
   const t = getActive();
   if (!t) return;
-  time = Math.max(0, Math.min(time, t.duration));
+  time = Math.max(t.selection?.start ?? 0, Math.min(time, t.selection?.end ?? t.duration));
   const was = t.playing;
   const sibs = getSiblings(t);
   for (const s of sibs) {
@@ -2390,6 +2377,7 @@ export function refreshUI(): void {
   updateGroupingUI();
   highlightActive();
   updateLaneHighlights();
+  updateSelectionDisplay();
   updateTimeDisplay();
   ensureStandaloneJsonCards(); // prune/refresh standalone JSON cards against current tracks
   scheduleReflow();
@@ -3073,6 +3061,9 @@ export function initUI(): void {
   btnZoomOut = document.getElementById('btn-zoom-out') as HTMLButtonElement;
   btnZoomFit = document.getElementById('btn-zoom-fit') as HTMLButtonElement;
   timeDisp = document.getElementById('time-display')!;
+  selectionHint = document.getElementById('selection-hint')!;
+  selectionButton = document.getElementById('btn-selection') as HTMLButtonElement;
+  selectionButton.addEventListener('click', clearSelection);
   playIcon = document.getElementById('play-icon')!;
   playLabel = document.getElementById('play-label')!;
 

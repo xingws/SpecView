@@ -1,6 +1,6 @@
 import { initAudio, setVolume, decodeToAudioBuffer } from './audio';
 import {
-  initUI, handleFiles, togglePlay, stopAll, clearAll, seek,
+  initUI, handleFiles, togglePlay, stopAll, clearAll, clearSelection, seek,
   getActive, switchLane, getTracks,
   zoomIn, zoomOut, zoomFit, setWaveformVisible, pauseAll,
   moveToNextCard, moveToPrevCard, deleteActiveTrack, handleFileURIs,
@@ -275,7 +275,7 @@ document.addEventListener('keydown', e => {
 
   if (e.code === 'Space' && e.shiftKey) { e.preventDefault(); switchLane(); }
   else if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
-  if (e.code === 'Escape') { e.preventDefault(); stopAll(); }
+  if (e.code === 'Escape') { e.preventDefault(); clearSelection(); stopAll(); }
   if (e.code === 'ArrowLeft' && !e.shiftKey) { e.preventDefault(); const t = getActive(); if (t) seek(getPos(t) - 2); }
   if (e.code === 'ArrowRight' && !e.shiftKey) { e.preventDefault(); const t = getActive(); if (t) seek(getPos(t) + 2); }
 });

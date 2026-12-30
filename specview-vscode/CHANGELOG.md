@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3
+
+- Opening local audio no longer requests ONNX Runtime from a CDN. Analysis loads it on demand and supports retry after connection failures.
+- Drag on a spectrogram or waveform to preview a range. Space resumes or replays it, including across channels and A/B lanes. Shift+drag zooms.
+
 ## 0.2.2
 
 ### Bug Fixes

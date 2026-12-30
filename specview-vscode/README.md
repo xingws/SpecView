@@ -17,7 +17,9 @@ Supported formats: **WAV, MP3, OGG, FLAC, M4A, AAC, WebM, WMA, AIFF, Opus** — 
 ### Audio Playback
 
 - **Play / Pause / Stop** controls in the toolbar
-- **Click on spectrogram** to seek to any position (preserves playback state)
+- **Drag across the spectrogram or waveform** to preview a time range. Release to play once. The highlighted range also applies to the other channels and matching A/B lanes.
+- **Space** pauses, resumes or replays the selection. **Stop** returns to its start. Click the selection in the toolbar to clear it.
+- **Click the spectrogram or waveform** to clear the selection and seek. **Shift + drag** still zooms.
 - **Volume control** slider (square curve, up to +12 dB at full scale)
 - Real-time playhead tracking with time display
 - **Auto-pause**: Playback automatically pauses when you switch to another VS Code panel or tab
@@ -148,7 +150,7 @@ Files with the same name from different directories are automatically grouped, w
 |---|---|
 | `Space` | Play / Pause |
 | `Shift + Space` | Switch lane in diff group (A/B comparison) |
-| `Escape` | Stop playback and reset position |
+| `Escape` | Stop, clear the active selection and reset position |
 | `←` / `→` | Seek backward / forward 2 seconds |
 | `↑` / `↓` | Switch to previous / next card (track or group) |
 | `Shift + ↑` | Zoom in (time axis) |
@@ -159,7 +161,7 @@ Files with the same name from different directories are automatically grouped, w
 ## Requirements
 
 - VS Code 1.85.0 or later
-- Internet connection for first-time ML model download (~20MB from HuggingFace)
+- Opening local files, rendering and playback work offline. Only **Analyze** needs network access for ONNX Runtime and the initial model download (~20 MB).
 
 ## License
 
